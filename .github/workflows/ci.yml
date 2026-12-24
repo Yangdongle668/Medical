@@ -21,3 +21,12 @@ jobs:
       - run: npx next typegen && npm run typecheck
       - run: npm test
       - run: npm run build
+  # 真的部署、升级、恢复各跑一遍
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./deploy/deploy.sh < /dev/null
+      - run: ./deploy/upgrade.sh --no-pull
+      - run: ./deploy/restore.sh "$(ls backups/before-upgrade-*.dump)" < /dev/null
+      - run: curl -fsS -o /dev/null http://127.0.0.1:3000/login

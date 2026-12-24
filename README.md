@@ -8,37 +8,42 @@ SMO / CRO 内部用的项目管理系统：谁在管哪个项目、受试者访�
 
 ## 部署
 
-需要一台装了 Docker（含 compose）的服务器。
+需要一台 Linux 服务器（2 核 4G 够用）。把代码放上去，进入项目目录运行：
 
 ```bash
-./deploy/deploy.sh
+sudo ./deploy/deploy.sh
 ```
 
-创建第一个老板账号，初始密码会打印在屏幕上：
+它会按提示问域名和老板账号，装好 Docker、数据库、网站、每日备份和 HTTPS 证书，最后显示老板的初始密码。
+
+- **域名**：先解析到服务器，安全组放行 80 和 443。大陆服务器的域名要先备案。没有域名就回车跳过，之后再运行 `sudo ./deploy/deploy.sh --domain 你的域名`。
+- **已有自己的反向代理**：跳过域名，把 HTTPS 转发到 `127.0.0.1:3000`，并带上 `X-Forwarded-Proto` 和原始 `Host`。端口可以在 `deploy/.env` 里用 `PORT` 改。
+- **`deploy/.env`**：里面有数据库密码，不会进 git，请另外保存一份。改了它以后，再运行一次 `deploy.sh` 生效。
+- **企业微信提醒**：在群里添加机器人，把地址写进 `deploy/.env` 的 `WECOM_WEBHOOK=`，再运行一次 `deploy.sh`。每天 8:30 后发一次超窗、快截止的访视和到期任务，只有项目名和受试者编号，不含金额。
+- **国内拉不下镜像**：按云厂商文档给 Docker 配置镜像加速，再重新运行。
+
+## 升级
 
 ```bash
-docker compose -f deploy/docker-compose.yml exec web npm run -s admin -- boss 姓名
+sudo ./deploy/upgrade.sh
 ```
 
-更新时拉取新代码，再运行一次 `deploy.sh`。
+依次拉代码、构建、备份、换新版本、检查。构建期间网站照常使用，切换时停一小会儿。新版本起不来会自动退回原来的版本和数据。不能从 GitHub 拉代码的服务器，手动更新代码后加 `--no-pull`。
 
-- 服务默认只监听本机 3000 端口。对外开放必须在前面放 HTTPS 反向代理，并转发 `X-Forwarded-Proto` 和原始 `Host`。端口可以在 `deploy/.env` 里用 `PORT` 改。
-- `backups/` 每 24 小时备份一次。旧备份不会自动清理，请定期查看磁盘空间。备份和数据库在同一台机器上，**请另外同步一份到别处**。
-- 企业微信提醒：在群里添加机器人，把地址写进 `deploy/.env` 的 `WECOM_WEBHOOK=`，再运行一次 `deploy.sh`。每天 8:30 后发一次超窗、快截止的访视和到期任务，只有项目名和受试者编号，不含金额。
-- 忘记老板密码时，再运行一次创建账号的命令即可重置。
+## 备份与恢复
 
-恢复备份会覆盖现有数据，按顺序执行：
+`backups/` 每 24 小时备份一次，每次升级前也备份一次。旧备份不会自动清理，请定期查看磁盘空间。备份和数据库在同一台机器上，**请另外同步一份到别处**。
 
 ```bash
-docker compose -f deploy/docker-compose.yml stop web
+sudo ./deploy/restore.sh backups/文件名.dump
 ```
 
-```bash
-docker compose -f deploy/docker-compose.yml exec -T db pg_restore -U linyan -d linyan --clean --if-exists < backups/文件名.dump
-```
+恢复前的数据不会删除，会改名留在数据库里。
+
+忘记老板密码时重置：
 
 ```bash
-docker compose -f deploy/docker-compose.yml start web
+sudo docker compose -f deploy/docker-compose.yml exec web npm run -s admin -- 登录名 姓名
 ```
 
 ## 第一次录入数据

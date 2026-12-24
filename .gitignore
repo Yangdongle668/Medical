@@ -3,7 +3,9 @@ node_modules/
 next-env.d.ts
 *.tsbuildinfo
 .env
-deploy/.env
+deploy/.env*
+deploy/.deployed
+deploy/.lock
 backups/
 *.log
 test-results/

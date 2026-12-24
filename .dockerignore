@@ -2,6 +2,7 @@ node_modules
 .next
 .git
 .env
-deploy/.env
+deploy
+.github
 backups
 docs

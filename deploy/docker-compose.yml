@@ -7,7 +7,8 @@ services:
     volumes: ["db:/var/lib/postgresql/data"]
     healthcheck: { test: ["CMD-SHELL", "pg_isready -U linyan"], interval: 3s, retries: 20 }
   web:
-    build: { context: .. }
+    image: linyan-web:latest
+    build: { context: .., args: { NPM_REGISTRY: "${NPM_REGISTRY:-https://registry.npmjs.org}" } }
     restart: unless-stopped
     depends_on: { db: { condition: service_healthy } }
     environment: { DATABASE_URL: "postgres://linyan:${DB_PASSWORD}@db:5432/linyan" }
@@ -16,7 +17,7 @@ services:
     ports: ["${BIND:-127.0.0.1}:${PORT:-3000}:3000"]
   # 每天 8:30 后往企业微信群发待办。在 deploy/.env 里设置 WECOM_WEBHOOK 才会发
   remind:
-    build: { context: .. }
+    image: linyan-web:latest
     restart: unless-stopped
     depends_on: { db: { condition: service_healthy }, web: { condition: service_healthy } }
     environment: { DATABASE_URL: "postgres://linyan:${DB_PASSWORD}@db:5432/linyan", WECOM_WEBHOOK: "${WECOM_WEBHOOK:-}" }
@@ -38,4 +39,13 @@ services:
           if pg_dump -Fc -f /backups/unfinished.tmp && mv /backups/unfinished.tmp "$$f"; then echo "备份完成 $$f"; else echo "备份失败" >&2; fi
           sleep 86400
         done
-volumes: { db: {} }
+  # 设置了域名才启动，自动申请和续期 HTTPS 证书
+  caddy:
+    image: caddy:2-alpine
+    profiles: [https]
+    restart: unless-stopped
+    depends_on: { web: { condition: service_healthy } }
+    environment: { DOMAIN: "${DOMAIN:-}" }
+    ports: ["80:80", "443:443"]
+    volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro", "caddy_data:/data", "caddy_config:/config"]
+volumes: { db: {}, caddy_data: {}, caddy_config: {} }
