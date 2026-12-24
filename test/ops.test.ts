@@ -13,7 +13,8 @@ const run = async (login: string, op: string, f: Record<string, unknown> = {}) =
 const pid = async (n: string) => (await one('select id from project where name=$1', [n])).id as number;
 
 beforeAll(async () => { await root(`create database ${name}`); await migrate(url.href); await demo(); });
-afterAll(async () => { await pool().end(); await root(`drop database ${name} with (force)`); });
+// 连接池关闭后，服务器端的连接要过一小会儿才真正断开，所以等它断开再删库，不强制踢
+afterAll(async () => { await pool().end(); for (let i = 0; ; i++) try { return await root(`drop database ${name}`); } catch (e) { if (i > 50 || (e as { code?: string }).code !== '55006') throw e; await new Promise(r => setTimeout(r, 100)); } });
 
 describe('看得到什么', () => {
   it('老板看全部；CRC 只看自己的项目，看不到金额和成本', async () => {
@@ -115,6 +116,17 @@ describe('人员', () => {
     const l = await auth.login('NewBie', pw) as { token: string }; expect((await auth.meByToken(l.token))?.mustChange).toBe(true);
     expect((await run('newbie', 'password', { old: pw, next: 'short', again: 'short' })).ok).toBe(false); expect((await run('newbie', 'password', { old: pw, next: 'long-enough-1', again: 'long-enough-1' })).ok).toBe(true); expect(await auth.meByToken(l.token)).toBeNull();
     const l2 = await auth.login('newbie', 'long-enough-1') as { token: string }; expect(await auth.meByToken(l2.token)).toBeTruthy(); await run('boss', 'person.off', { id: (await as('newbie')).id }); expect(await auth.meByToken(l2.token)).toBeNull(); expect(await auth.login('newbie', 'long-enough-1')).toHaveProperty('err');
+  });
+  it('账号可以改名改登录名、实习生转正、重新启用；不合规的改动会被拦住', async () => {
+    const add = async (login: string, role: string, x = {}) => { expect((await run('boss', 'person.add', { name: login, login, role, ...x })).ok).toBe(true); return as(login); }, c1 = await add('acc1', 'crc'), i1 = await add('acc2', 'intern', { mentor: c1.id });
+    const edit = (id: number, f: Record<string, unknown>) => run('boss', 'person.edit', { id, ...f });
+    expect((await run('finance', 'person.edit', { id: c1.id, name: 'x', login: 'xx' })).ok).toBe(false); expect((await edit(i1.id, { name: '某人', login: 'boss', role: 'intern', mentor: c1.id })).msg).toBe('这个登录名已经有人用了');
+    expect((await edit(c1.id, { name: 'acc1', login: 'acc1', role: 'finance' })).msg).toContain('带教的实习生'); expect((await edit((await as('boss')).id, { name: '老板', login: 'boss', role: 'crc' })).msg).toBe('不能修改自己的角色');
+    expect((await edit((await as('linxiao')).id, { name: '林晓', login: 'linxiao', role: 'cra' })).msg).toContain('没交接'); expect((await edit(i1.id, { name: '转正', login: 'acc3', role: 'crc', cost: 9000 })).msg).toBe('修改acc2的账号：姓名改为转正，登录名改为 acc3，角色由实习生改为CRC');
+    expect(await one('select role, mentor_id m, monthly_cost c from person where id=$1', [i1.id])).toEqual({ role: 'crc', m: null, c: 9000 });
+    expect((await edit((await as('jiayaoye')).id, { name: '新联系人', login: 'jiayaoye', role: 'boss' })).ok).toBe(true); expect((await as('jiayaoye')).role).toBe('sponsor');
+    expect((await run('boss', 'person.on', { id: c1.id })).ok).toBe(false); expect((await run('boss', 'person.off', { id: c1.id })).ok).toBe(true); expect((await run('finance', 'person.on', { id: c1.id })).ok).toBe(false);
+    const r = await run('boss', 'person.on', { id: c1.id }), pw = r.msg.match(/初始密码 (\S+?)。/)![1]; expect(await auth.login('acc1', pw)).toHaveProperty('token'); expect((await one('select last_login t from person where id=$1', [c1.id])).t).toBeTruthy(); expect((await one('select text from audit order by id desc limit 1')).text).toBe('重新启用acc1的账号');
   });
   it('连续输错 5 次锁定，账号不存在时说法相同', async () => { for (let i = 0; i < 5; i++) expect(await auth.login('hejia', 'bad')).toEqual({ err: '账号或密码不对' }); expect(await auth.login('hejia', 'demo-123456')).toEqual({ err: '错误次数太多，请 15 分钟后再试' }); expect(await auth.login('nobody', 'x')).toEqual({ err: '账号或密码不对' }); });
 });

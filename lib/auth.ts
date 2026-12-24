@@ -31,6 +31,7 @@ export async function login(name: string, pw: string): Promise<{ token: string }
     return { err: '账号或密码不对' };
   }
   await db.query(`delete from login_fail where login=$1 or at < now() - interval '1 day'`, [id]);
+  await db.query(`update person set last_login=now() where id=$1`, [r.rows[0].id]);
   await db.query(`delete from session where expires_at < now()`);
   const token = randomBytes(32).toString('base64url');
   await db.query(`insert into session values ($1,$2, now() + make_interval(days => $3))`, [sha(token), r.rows[0].id, SESSION_DAYS]);

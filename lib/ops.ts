@@ -2,7 +2,7 @@ import { checkPw, hashPw, killSessions, randomPw, type Me } from './auth.ts';
 import { tx, type Q } from './db.ts';
 import { scope, type Scope } from './state.ts';
 import { cellDate, cellInt, cellKind, cellNum, cellStage, cellTrig, parseSheet, SHEETS, type Sheet } from './import.ts';
-import { addMonths, buildNodes, parsePlan, PLAN_TEMPLATES, schedule, STAGES, sum, toDay, today, toIso, wan, yuan, type NewNode, type PlanVisit, type Terms } from './rules.ts';
+import { addMonths, buildNodes, parsePlan, PLAN_TEMPLATES, schedule, STAGES, sum, toDay, today, toIso, wan, yuan, type NewNode, type PlanVisit, type Terms, ROLES, type Role } from './rules.ts';
 
 /** 预期内的错误，原文给用户看 */
 export class Oops extends Error {}
@@ -86,6 +86,9 @@ const fte = (f: Form, k = 'fte') => { const v = Math.round(Number(f[k])) / 100; 
 const ownerOf = async (q: Q, p: number): Promise<number | null> => (await q.query(
   `select w.id from assignment a join person w on w.id=a.person_id where a.project_id=$1 and a.to_on is null and w.role in ('crc','cra','boss') order by array_position(array['crc','cra','boss'], w.role), a.id limit 1`, [p])).rows[0]?.id ?? null;
 
+const loginName = (f: Form) => { const v = text(f, 'login', '登录名', 30).toLowerCase(); if (!/^[a-z0-9_.-]{2,30}$/.test(v)) no('登录名用 2 到 30 个小写字母、数字、点、横线或下划线'); return v; };
+const openWork = async (c: Ctx, id: number) => Number((await c.q.query(`select (select count(*) from assignment a join project p on p.id=a.project_id where a.person_id=$1 and a.to_on is null and p.stage<5) + (select count(*) from issue where owner_id=$1 and closed_on is null) + (select count(*) from task where owner_id=$1 and done_on is null) n`, [id])).rows[0].n) > 0;
+const hasTeam = async (c: Ctx, id: number) => !!(await c.q.query(`select 1 from person where active and (mentor_id=$1 or lead_id=$1)`, [id])).rowCount;
 /** 逐行执行导入。错误攒齐一起报，有一行不对就整批回滚 */
 async function importRows(c: Ctx, kind: Sheet, row: (x: string[]) => Promise<'ok' | 'skip'>): Promise<Done> {
   need(c.s.caps.admin);
@@ -320,8 +323,7 @@ export const OPS: Record<string, Op> = {
   /* 人员与派工 */
   async 'person.add'(c) {
     need(c.s.caps.admin);
-    const { f, q } = c, name = text(f, 'name', '姓名', 20), login = text(f, 'login', '登录名', 30).toLowerCase(), role = pick(f, 'role', '角色', ['crc', 'intern', 'cra', 'finance', 'boss', 'sponsor'] as const);
-    if (!/^[a-z0-9_.-]{2,30}$/.test(login)) no('登录名用 2 到 30 个小写字母、数字、点、横线或下划线');
+    const { f, q } = c, name = text(f, 'name', '姓名', 20), login = loginName(f), role = pick(f, 'role', '角色', ['crc', 'intern', 'cra', 'finance', 'boss', 'sponsor'] as const);
     if ((await q.query(`select 1 from person where login=$1`, [login])).rowCount) no('这个登录名已经有人用了');
     const mentor = role === 'intern' ? (await person(c, int(f, 'mentor', '带教老师'), ['crc'])).id : null;
     let sp: number | null = null;
@@ -332,10 +334,20 @@ export const OPS: Record<string, Op> = {
   },
   async 'person.edit'(c) {
     need(c.s.caps.admin);
-    const w = await person(c, int(c.f, 'id', '人员')), cost = opt(c.f, 'cost', '月成本'), gcp = c.f.gcp ? toIso(date(c.f, 'gcp', 'GCP 到期日')) : null;
-    const mentor = w.role === 'intern' ? (await person(c, int(c.f, 'mentor', '带教老师'), ['crc'])).id : null;
-    await c.q.query(`update person set monthly_cost=$2, gcp_expiry=$3, mentor_id=$4 where id=$1`, [w.id, cost, gcp, mentor]);
-    return { msg: `修改${w.name}的资料` };
+    const { f, q } = c, w = await person(c, int(f, 'id', '人员')), name = text(f, 'name', '姓名', 20), login = loginName(f), sp = w.role === 'sponsor';
+    const role = !f.role || sp ? w.role : pick(f, 'role', '角色', ['crc', 'intern', 'cra', 'finance', 'boss'] as const);
+    if ((await q.query(`select 1 from person where login=$1 and id<>$2`, [login, w.id])).rowCount) no('这个登录名已经有人用了');
+    if (role !== w.role) {
+      if (w.id === c.me.id) no('不能修改自己的角色');
+      const g = (r: string) => Object.keys(DUTY).find(k => DUTY[k].includes(r));
+      if (g(role) !== g(w.role) && await openWork(c, w.id)) no(`${w.name}还有没交接的项目、问题或任务，请先交接再改角色`);
+      if (w.role === 'crc' && await hasTeam(c, w.id)) no(`${w.name}还有带教的实习生或组员，请先调整`);
+    }
+    const mentor = role === 'intern' ? (await person(c, int(f, 'mentor', '带教老师'), ['crc'])).id : null; if (mentor === w.id) no('不能带教自己');
+    if (sp) await q.query(`update person set name=$2, login=$3 where id=$1`, [w.id, name, login]);
+    else await q.query(`update person set name=$2, login=$3, role=$4, mentor_id=$5, monthly_cost=$6, gcp_expiry=$7, lead_id=case when $4='crc' then lead_id end where id=$1`, [w.id, name, login, role, mentor, opt(f, 'cost', '月成本'), f.gcp ? toIso(date(f, 'gcp', 'GCP 到期日')) : null]);
+    const ch = [name !== w.name && `姓名改为${name}`, login !== w.login && `登录名改为 ${login}`, role !== w.role && `角色由${ROLES[w.role as Role]}改为${ROLES[role as Role]}`].filter(Boolean);
+    return { msg: `修改${w.name}的账号${ch.length ? '：' + ch.join('，') : ''}` };
   },
   async 'person.reset'(c) {
     need(c.s.caps.admin);
@@ -346,12 +358,18 @@ export const OPS: Record<string, Op> = {
   async 'person.off'(c) {
     need(c.s.caps.admin);
     const w = await person(c, int(c.f, 'id', '人员')); if (w.id === c.me.id) no('不能停用自己');
-    const n = (await c.q.query(`select (select count(*) from assignment a join project p on p.id=a.project_id where a.person_id=$1 and a.to_on is null and p.stage<5) + (select count(*) from issue where owner_id=$1 and closed_on is null) + (select count(*) from task where owner_id=$1 and done_on is null) n`, [w.id])).rows[0].n;
-    if (Number(n)) no(`${w.name}还有没交接的项目、问题或任务，请先交接`);
-    if ((await c.q.query(`select 1 from person where active and (mentor_id=$1 or lead_id=$1)`, [w.id])).rowCount) no(`${w.name}还有带教的实习生或组员，请先调整`);
+    if (await openWork(c, w.id)) no(`${w.name}还有没交接的项目、问题或任务，请先交接`);
+    if (await hasTeam(c, w.id)) no(`${w.name}还有带教的实习生或组员，请先调整`);
     await c.q.query(`update assignment set to_on=$2 where person_id=$1 and to_on is null`, [w.id, toIso(c.T)]);
     await c.q.query(`update person set active=false, lead_id=null where id=$1`, [w.id]); await killSessions(c.q, w.id);
     return { msg: `停用${w.name}的账号` };
+  },
+  async 'person.on'(c) {
+    need(c.s.caps.admin);
+    const w = (await c.q.query(`select * from person where id=$1 and not active for update`, [int(c.f, 'id', '人员')])).rows[0] ?? no('没有找到这个停用的账号'), pw = randomPw();
+    const mentor = w.role === 'intern' ? (await person(c, int(c.f, 'mentor', '带教老师'), ['crc'])).id : null;
+    await c.q.query(`update person set active=true, mentor_id=$2, pw_hash=$3, must_change=true where id=$1`, [w.id, mentor, await hashPw(pw)]); await c.q.query(`delete from login_fail where login=$1`, [w.login]);
+    return { msg: `已重新启用${w.name}。登录名 ${w.login}，初始密码 ${pw}。密码只显示这一次，请现在交给本人。`, keep: true, audit: `重新启用${w.name}的账号` };
   },
   async 'person.lead'(c) {
     need(c.s.caps.admin); if (!c.s.tier) no('还没有启用组长层级');

@@ -11,8 +11,8 @@ const plain = (fd: FormData) => Object.fromEntries([...fd].filter((e): e is [str
 export async function act(op: string, fd: FormData): Promise<Result> {
   const m = await me();
   if (!m) return { ok: false, msg: '登录已过期，请重新登录' };
-  const r = await runOp(m, String(op), plain(fd));
-  if (r.ok) revalidatePath('/', 'layout');
+  const r = await runOp(m, String(op), plain(fd)); // keep：结果只显示一次（初始密码），等弹窗关掉再刷新，否则那一行一消失弹窗也没了
+  if (r.ok && !r.keep) revalidatePath('/', 'layout');
   return r;
 }
 export async function signIn(_: string, fd: FormData): Promise<string> {

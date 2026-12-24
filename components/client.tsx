@@ -13,6 +13,7 @@ function toast(m: string) { const e = document.getElementById('toast'); if (!e) 
 type P = { op: string; label: ReactNode; title?: string; submit?: string; className?: string; values?: Record<string, string | number>; children?: ReactNode; aria?: string };
 /** 按钮 + 弹窗表单。没有 title 时点一下直接执行。出错时保留已填内容。 */
 export function Act({ op, label, title, submit = '保存', className = '', values = {}, children, aria }: P) {
+  const router = useRouter();
   const dlg = useRef<HTMLDialogElement>(null), [busy, go] = useTransition(), [open, setOpen] = useState(false), [err, setErr] = useState(''), [keep, setKeep] = useState('');
   const run = (fd: FormData) => go(async () => {
     for (const [k, v] of Object.entries(values)) if (!fd.has(k)) fd.set(k, String(v));
@@ -24,9 +25,9 @@ export function Act({ op, label, title, submit = '保存', className = '', value
   if (!title) return <button className={className} disabled={busy} aria-label={aria} onClick={() => run(new FormData())}>{label}</button>;
   return <>
     <button type="button" className={className} aria-label={aria} onClick={() => { setErr(''); setKeep(''); setOpen(true); dlg.current?.showModal(); }}>{label}</button>
-    <dialog ref={dlg} onClose={() => setOpen(false)}>{open && <>
+    <dialog ref={dlg} onClose={() => { setOpen(false); if (keep) router.refresh(); }}>{open && <>
       <h2>{title}</h2>
-      {keep ? <><div className="okk" role="status">{keep}</div><button className="p" onClick={() => dlg.current?.close()}>我已记下，关闭</button></> :
+      {keep ? <><div className="okk" role="status">{keep}</div><div className="bar"><Copy text={keep} /><button className="p" onClick={() => dlg.current?.close()}>我已记下，关闭</button></div></> :
         <form onInput={() => err && setErr('')} onSubmit={(e: FormEvent<HTMLFormElement>) => { e.preventDefault(); run(new FormData(e.currentTarget)); }}>
           {children}
           {err && <div className="err" role="alert">{err}</div>}
