@@ -1,14 +1,15 @@
 import { checkPw, hashPw, killSessions, randomPw, type Me } from './auth.ts';
 import { tx, type Q } from './db.ts';
 import { scope, type Scope } from './state.ts';
-import { addMonths, buildNodes, parsePlan, schedule, STAGES, sum, toDay, today, toIso, wan, yuan, type NewNode, type PlanVisit, type Terms } from './rules.ts';
+import { cellDate, cellInt, cellKind, cellNum, cellStage, cellTrig, parseSheet, SHEETS, type Sheet } from './import.ts';
+import { addMonths, buildNodes, parsePlan, PLAN_TEMPLATES, schedule, STAGES, sum, toDay, today, toIso, wan, yuan, type NewNode, type PlanVisit, type Terms } from './rules.ts';
 
 /** 预期内的错误，原文给用户看 */
 export class Oops extends Error {}
 const no = (m: string): never => { throw new Oops(m); };
 export type Form = Record<string, string>;
 type Ctx = { q: Q; me: Me; s: Scope; f: Form; T: number };
-type Done = { msg: string; project?: number; keep?: boolean; audit?: string };
+type Done = { msg: string; project?: number; keep?: boolean; audit?: string; dry?: boolean };
 type Op = (c: Ctx) => Promise<Done>;
 
 /* ---------- 取值与校验 ---------- */
@@ -84,6 +85,23 @@ const fte = (f: Form, k = 'fte') => { const v = Math.round(Number(f[k])) / 100; 
 /** 项目负责人：优先 CRC，其次 CRA */
 const ownerOf = async (q: Q, p: number): Promise<number | null> => (await q.query(
   `select w.id from assignment a join person w on w.id=a.person_id where a.project_id=$1 and a.to_on is null and w.role in ('crc','cra','boss') order by array_position(array['crc','cra','boss'], w.role), a.id limit 1`, [p])).rows[0]?.id ?? null;
+
+/** 逐行执行导入。错误攒齐一起报，有一行不对就整批回滚 */
+async function importRows(c: Ctx, kind: Sheet, row: (x: string[]) => Promise<'ok' | 'skip'>): Promise<Done> {
+  need(c.s.caps.admin);
+  const rows = parseSheet(kind, c.f.text ?? ''), errs: string[] = []; let ok = 0, skip = 0;
+  if (!rows.length) no('没有可以导入的内容'); if (rows.length > 1000) no('一次最多导入 1000 行，请分批');
+  for (const r of rows) try { if (await row(r.c) === 'ok') ok++; else skip++; } catch (e) {
+    if ((e as { code?: string }).code) throw e; // 数据库错误不是填写问题，直接中止
+    errs.push(`第 ${r.line} 行：${(e as Error).message}`);
+  }
+  if (errs.length) no(`有 ${errs.length} 行需要修改，这次什么都没有导入。\n${errs.slice(0, 30).join('\n')}${errs.length > 30 ? `\n另有 ${errs.length - 30} 行` : ''}`);
+  const what = SHEETS[kind].label.slice(3), tail = skip ? `，跳过已存在的 ${skip} 条` : '';
+  return c.f.dry ? { msg: `检查通过：将导入 ${ok} 条${what}${tail}`, dry: true } : { msg: `导入${what} ${ok} 条${tail}` };
+}
+const byName = async (c: Ctx, name: string) => { if (!name) no('项目名称是空的'); const p = (await c.q.query(`select * from project where name=$1 for update`, [name])).rows[0]; return p ?? no(`没有叫“${name}”的项目，请先导入项目`); };
+const cell = (v: string, label: string, max = 60) => { if (!v) no(`${label}是空的`); if (v.length > max) no(`${label}最多 ${max} 个字`); return v; };
+const notFuture = (c: Ctx, v: string, label: string) => { const d = cellDate(v, label); if (d > c.T) no(`${label}不能晚于今天`); return d; };
 
 /* ---------- 全部写操作 ---------- */
 export const OPS: Record<string, Op> = {
@@ -211,7 +229,7 @@ export const OPS: Record<string, Op> = {
     need(c.s.caps.enroll);
     const p = await projectArg(c), v = plan(c.f.plan ?? ''), note = text(c.f, 'note', '修订说明', 60); if (!v.length) no('访视计划不能为空');
     const had = (await c.q.query(`select 1 from plan where project_id=$1`, [p.id])).rowCount;
-    if (!had && p.enrolled > 0) no('项目已经按总数登记入组，不能再改为逐例管理');
+    if (!had && p.enrolled > 0 && !c.s.caps.admin) no('项目已经按总数登记入组，要改为逐例管理请找老板设置');
     const pl = await addPlan(c.q, p.id, v, note); let n = 0;
     if (c.f.move) for (const s of (await c.q.query(`select * from subject where project_id=$1 and not voided and withdrawn_on is null`, [p.id])).rows) {
       // 已完成的访视原样保留，只替换没做的
@@ -383,6 +401,49 @@ export const OPS: Record<string, Op> = {
     return { msg: `${w.name}交接 ${n} 个项目`, audit: `${w.name}交接：${out.join('；')}` };
   },
 
+  /* 导入 */
+  'import.projects': c => importRows(c, 'projects', async ([name, sp, site, type, stage, target, enrolled, start, owner, fteText, tpl]) => {
+    const { q } = c; cell(name, '项目名称'); cell(sp, '申办方'); cell(site, '中心与科室');
+    if (!['SMO', 'CRO', 'SMO+CRO'].includes(type)) no(`类型“${type}”不认识`);
+    const st = cellStage(stage), t = cellInt(target, '目标入组'), n = enrolled ? cellInt(enrolled, '已入组') : 0, d = notFuture(c, start, '签约日期');
+    if (t < 1) no('目标入组要大于 0'); if (n > t) no('已入组比目标入组还多'); if (n && st < 2) no('还没到入组阶段，已入组应为 0');
+    if (tpl && !Object.hasOwn(PLAN_TEMPLATES, tpl)) no(`访视模板“${tpl}”不认识`);
+    let w = null, f = 0;
+    if (owner) {
+      const l = (await q.query(`select * from person where name=$1 and active and role = any($2)`, [owner, type === 'SMO' ? DUTY.crc : type === 'CRO' ? DUTY.cra : [...DUTY.crc, ...DUTY.cra]])).rows;
+      if (l.length !== 1) no(l.length ? `有 ${l.length} 个人叫“${owner}”，请留空，导入后再派工` : `没有能负责这类项目的“${owner}”`);
+      w = l[0]; f = fteText ? cellNum(fteText, '投入%') / 100 : 0.3; if (fteText && !fteText.includes('%') && f <= 0.01) f *= 100; if (f < 0.05 || f > 1) no('投入% 要在 5 到 100 之间');
+    }
+    if ((await q.query(`select 1 from project where name=$1`, [name])).rowCount) return 'skip';
+    const s = (await q.query(`insert into sponsor(name) values ($1) on conflict (name) do update set name=excluded.name returning id`, [sp])).rows[0].id;
+    const id = (await q.query(`insert into project(name,sponsor_id,site,type,stage,target,enrolled,start_on) values ($1,$2,$3,$4,$5,$6,$7,$8) returning id`, [name, s, site, type, st, t, n, toIso(d)])).rows[0].id;
+    if (tpl) await addPlan(q, id, plan(PLAN_TEMPLATES[tpl]), '初版'); if (w) await assign(c, id, w.id, f);
+    return 'ok';
+  }),
+  'import.nodes': c => importRows(c, 'nodes', async ([proj, name, kind, amt, cond, inv, paid, paidOn]) => {
+    const p = await byName(c, proj); cell(name, '款项名称', 40);
+    const k = cellKind(kind), a = Math.round(cellNum(amt, '金额') * 100) / 100, { trig, val } = cellTrig(cond), i = inv ? notFuture(c, inv, '开票日期') : null, m = paid ? Math.round(cellNum(paid, '已到账') * 100) / 100 : 0;
+    if (a <= 0 || a > 1e9) no('金额要大于 0'); if (m > a) no('已到账比金额还多'); if (m && i === null) no('有到账但没有开票日期');
+    if (m && !paidOn) no('有到账但没有到账日期'); const on = m ? notFuture(c, paidOn, '到账日期') : 0;
+    if ((await c.q.query(`select 1 from node where project_id=$1 and name=$2 and not voided`, [p.id, name])).rowCount) return 'skip';
+    const id = (await c.q.query(`insert into node(project_id,kind,name,trig,val,amount,invoiced_on) values ($1,$2,$3,$4,$5,$6,$7) returning id`, [p.id, k, name, trig, val, a, i === null ? null : toIso(i)])).rows[0].id;
+    if (m) await c.q.query(`insert into receipt(node_id,amount,received_on) values ($1,$2,$3)`, [id, m, toIso(on)]);
+    return 'ok';
+  }),
+  'import.subjects': c => importRows(c, 'subjects', async ([proj, code, base, upto]) => {
+    const p = await byName(c, proj); if (!/^[A-Za-z0-9-]{1,20}$/.test(code)) no(`编号“${code}”只能用字母、数字和横线，不要填姓名`);
+    const d = notFuture(c, base, '入组日期'), pl = (await c.q.query(`select * from plan where project_id=$1 order by version desc limit 1`, [p.id])).rows[0] ?? no(`“${proj}”还没有访视计划，请先到项目里设置`);
+    const sch = schedule(pl.visits, d), last = upto ? sch.findIndex(x => x.name.replace(/\s/g, '') === upto.replace(/\s/g, '')) : 0; if (last < 0) no(`访视计划里没有“${upto}”`);
+    if (sch[last].start > c.T) no(`“${upto}”的访视窗口还没到，不可能已经完成`);
+    if ((await c.q.query(`select 1 from subject where project_id=$1 and code=$2 and not voided`, [p.id, code])).rowCount) return 'skip';
+    if (p.stage < 2) no('项目还没到入组阶段');
+    const id = (await c.q.query(`insert into subject(project_id,plan_id,code,baseline) values ($1,$2,$3,$4) returning id`, [p.id, pl.id, code, toIso(d)])).rows[0].id; await addVisits(c.q, id, sch);
+    await c.q.query(`update visit set done_on=least(due,$2::date), done_by=$3, confirmed=true, reason=case when seq=0 then '' else '导入补录，日期为计划日期' end where subject_id=$1 and seq<=$4`, [id, toIso(c.T), c.me.id, last]);
+    const n = (await c.q.query(`select count(*)::int n from subject where project_id=$1 and not voided`, [p.id])).rows[0].n; if (n > p.target) no(`超过目标入组数 ${p.target}`);
+    await c.q.query(`update project set enrolled=greatest(enrolled,$2) where id=$1`, [p.id, n]); // 项目表里填过已入组数，不重复累加
+    return 'ok';
+  }),
+
   /* 本人 */
   async 'password'(c) {
     const pw = c.f.next ?? '', w = (await c.q.query(`select pw_hash from person where id=$1 for update`, [c.me.id])).rows[0];
@@ -394,6 +455,7 @@ export const OPS: Record<string, Op> = {
 };
 
 export type Result = { ok: true; msg: string; keep?: boolean } | { ok: false; msg: string };
+class Dry extends Error {}
 /** 所有写操作的唯一入口：一个事务内完成权限校验、修改和留痕 */
 export async function runOp(me: Me, op: string, f: Form): Promise<Result> {
   if (!Object.hasOwn(OPS, op)) return { ok: false, msg: '没有这个操作' };
@@ -401,11 +463,13 @@ export async function runOp(me: Me, op: string, f: Form): Promise<Result> {
   try {
     const r = await tx(async q => {
       const d = await OPS[op]({ q, me, s: await scope(q, me), f, T: today() });
+      if (d.dry) throw new Dry(d.msg); // 只检查：用回滚保证什么都没写
       await q.query(`insert into audit(person_id,project_id,text) values ($1,$2,$3)`, [me.id, d.project ?? null, d.audit ?? d.msg]);
       return d;
     });
     return { ok: true, msg: r.msg, keep: r.keep };
   } catch (e) {
+    if (e instanceof Dry) return { ok: true, msg: e.message };
     if (e instanceof Oops) return { ok: false, msg: e.message };
     console.error('操作失败', op, e);
     return { ok: false, msg: '系统出错了，这次操作没有保存。请重试，仍然不行就联系管理员' };

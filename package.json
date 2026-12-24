@@ -14,7 +14,8 @@
     "test": "vitest run",
     "migrate": "node scripts/migrate.ts",
     "admin": "node scripts/admin.ts",
-    "demo": "node scripts/demo.ts"
+    "demo": "node scripts/demo.ts",
+    "remind": "node scripts/remind.ts"
   },
   "dependencies": {
     "next": "^16.5.3",

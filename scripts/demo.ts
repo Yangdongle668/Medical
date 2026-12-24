@@ -6,7 +6,7 @@ import { buildNodes, parsePlan, PLAN_TEMPLATES, schedule, today, toIso, addMonth
 
 const PEOPLE: [string, string, string, number, number | null, string?][] = [
   ['boss', '老板', 'boss', 0, null], ['finance', '财务', 'finance', 0, null],
-  ['linxiao', '林晓', 'crc', 15000, 400], ['chenhe', '陈禾', 'crc', 14000, 210], ['zhouning', '周宁', 'crc', 14000, 25], ['wutong', '吴桐', 'crc', 13000, 500], ['hejia', '何嘉', 'crc', 13000, 330], ['xunuo', '许诺', 'crc', 12000, 620], ['zhengyi', '郑一', 'crc', 12000, 150],
+  ['luyan', '陆言', 'cra', 16000, 200], ['linxiao', '林晓', 'crc', 15000, 400], ['chenhe', '陈禾', 'crc', 14000, 210], ['zhouning', '周宁', 'crc', 14000, 25], ['wutong', '吴桐', 'crc', 13000, 500], ['hejia', '何嘉', 'crc', 13000, 330], ['xunuo', '许诺', 'crc', 12000, 620], ['zhengyi', '郑一', 'crc', 12000, 150],
   ['xiaofang', '小方', 'intern', 4000, 300, 'linxiao'], ['xiaoye', '小叶', 'intern', 4000, -6, 'zhouning'], ['xiaotang', '小唐', 'intern', 4000, 480, 'hejia']];
 // 名称 申办方 中心 类型 阶段 目标 入组 CRC 实习生 合同额(万) 收款 已进行月 未开票 未到账 开票天数 访视模板
 const PROJECTS: [string, string, string, string, number, number, number, string, string, number, string, number, number, number, number, string][] = [
@@ -60,6 +60,7 @@ export async function demo() {
         }
       }
     }
+    await q.query(`insert into assignment(project_id,person_id,fte,from_on) values ($1,$2,.2,$3)`, [P[20], W.luyan, toIso(T - 90)]);
     const day = (n: number) => toIso(T + n);
     for (const [p, t, w, d, s] of [[0, '2 份知情同意书缺研究者签署日期', 'linxiao', -3, '申办方监查'], [6, '药品温度记录缺 3 天', 'zhouning', 2, '申办方监查'], [18, 'AE 记录与病历描述不一致', 'zhengyi', 5, '本公司监查'], [21, '受试者日记卡未回收 4 份', 'boss', -1, '本公司监查'], [9, '实验室正常值范围未更新', 'wutong', 8, '申办方监查']] as const) await q.query(`insert into issue(project_id,text,owner_id,due,source) values ($1,$2,$3,$4,$5)`, [P[p], t, W[w], day(d), s]);
     for (const [p, k, d, r] of [[22, '关中心访视', -20, '文件夹齐全，剩余物资已回收，无未关闭问题。'], [18, '常规监查', -9, ''], [21, '常规监查', 4, ''], [20, '常规监查', 11, ''], [23, '启动访视', 18, '']] as const) await q.query(`insert into monitor(project_id,kind,planned_on,report) values ($1,$2,$3,$4)`, [P[p], k, day(d), r]);

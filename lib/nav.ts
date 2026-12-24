@@ -6,6 +6,6 @@ export const NAV: Record<Tab, [string, string]> = {
 };
 export const TABS: Record<Role, Tab[]> = {
   boss: ['home', 'projects', 'cash', 'visits', 'tasks', 'monitor', 'people', 'profit', 'reports', 'log'],
-  finance: ['cash', 'projects', 'tasks', 'profit'], crc: ['tasks', 'visits', 'projects', 'people', 'monitor'], intern: ['tasks', 'visits', 'projects'],
+  finance: ['cash', 'projects', 'tasks', 'profit'], crc: ['tasks', 'visits', 'projects', 'people'], intern: ['tasks', 'visits', 'projects'],
   cra: ['tasks', 'monitor', 'projects', 'visits'], sponsor: ['sponsor'],
 };

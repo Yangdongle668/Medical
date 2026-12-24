@@ -24,6 +24,7 @@ docker compose -f deploy/docker-compose.yml exec web npm run -s admin -- boss �
 
 - 服务默认只监听本机 3000 端口。对外开放必须在前面放 HTTPS 反向代理，并转发 `X-Forwarded-Proto` 和原始 `Host`。端口可以在 `deploy/.env` 里用 `PORT` 改。
 - `backups/` 每 24 小时备份一次。旧备份不会自动清理，请定期查看磁盘空间。备份和数据库在同一台机器上，**请另外同步一份到别处**。
+- 企业微信提醒：在群里添加机器人，把地址写进 `deploy/.env` 的 `WECOM_WEBHOOK=`，再运行一次 `deploy.sh`。每天 8:30 后发一次超窗、快截止的访视和到期任务，只有项目名和受试者编号，不含金额。
 - 忘记老板密码时，再运行一次创建账号的命令即可重置。
 
 恢复备份会覆盖现有数据，按顺序执行：
@@ -39,6 +40,12 @@ docker compose -f deploy/docker-compose.yml exec -T db pg_restore -U linyan -d l
 ```bash
 docker compose -f deploy/docker-compose.yml start web
 ```
+
+## 第一次录入数据
+
+1. 老板在“人员派工”里添加人员。
+2. 在“项目”页点“从 Excel 导入”，依次导入项目、收款、受试者。每一步先检查再导入，有一行不对就整批不导。
+3. 访视模板和方案对不上的项目，导入受试者之前先在项目里修订访视计划。
 
 ## 本地开发
 

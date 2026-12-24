@@ -12,7 +12,15 @@ services:
     depends_on: { db: { condition: service_healthy } }
     environment: { DATABASE_URL: "postgres://linyan:${DB_PASSWORD}@db:5432/linyan" }
     # 默认只在本机监听，由前面的 HTTPS 反向代理转发进来
+    healthcheck: { test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:3000/login"], interval: 5s, retries: 30 }
     ports: ["${BIND:-127.0.0.1}:${PORT:-3000}:3000"]
+  # 每天 8:30 后往企业微信群发待办。在 deploy/.env 里设置 WECOM_WEBHOOK 才会发
+  remind:
+    build: { context: .. }
+    restart: unless-stopped
+    depends_on: { db: { condition: service_healthy }, web: { condition: service_healthy } }
+    environment: { DATABASE_URL: "postgres://linyan:${DB_PASSWORD}@db:5432/linyan", WECOM_WEBHOOK: "${WECOM_WEBHOOK:-}" }
+    command: ["node", "scripts/remind.ts", "--loop"]
   # 启动时和每 24 小时备份一次。不会自动清理旧备份
   backup:
     image: postgres:16-alpine
