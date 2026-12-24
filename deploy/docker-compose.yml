@@ -1,154 +1,33 @@
-# ══════════════════════════════════════════════════════════════════════
-# 一套完整的中心台：数据库 + API + 前端。
-#
-# ── 只有前端暴露端口 ──────────────────────────────────────────────────
-# API 待在内网里，浏览器永远打的是前端那一个端口，`/v1` 由前端同源反代
-# 给 API。于是没有 CORS、不用把 API 地址编译进产物、也不必再摆一台 nginx。
-#
-# ── 迁移是**单独一步**，不是随 API 启动跑的 ──────────────────────────
-# 放进启动流程的话，多副本会同时迁移同一个库；而且迁移失败会表现成
-# "服务起不来"，指向完全错误的方向。所以它是 tools 档里的一次性容器，
-# 由 deploy.sh / update.sh 显式执行，跑完就退出。
-# ══════════════════════════════════════════════════════════════════════
-name: sitedesk
-
-x-db-owner: &db-owner
-  postgres://sitedesk:${SITEDESK_DB_OWNER_PASSWORD}@db:5432/${POSTGRES_DB:-sitedesk}
-
+name: linyan
 services:
   db:
-    image: postgres:16
+    image: postgres:16-alpine
     restart: unless-stopped
-    environment:
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?请先跑 deploy.sh，它会生成 .env}
-      POSTGRES_DB: ${POSTGRES_DB:-sitedesk}
-      # 给 initdb 里的 20-roles.sh 用
-      SITEDESK_DB_OWNER_PASSWORD: ${SITEDESK_DB_OWNER_PASSWORD:?}
-      SITEDESK_DB_APP_PASSWORD: ${SITEDESK_DB_APP_PASSWORD:?}
-    volumes:
-      - pgdata:/var/lib/postgresql/data
-      # 用的就是 CI 与本地开发那一份 bootstrap.sql —— 不另抄一份，
-      # 免得两处角色定义慢慢分叉，而分叉的那天一切照常运行。
-      - ../db/scripts/bootstrap.sql:/docker-entrypoint-initdb.d/10-bootstrap.sql:ro
-      - ./initdb/20-roles.sh:/docker-entrypoint-initdb.d/20-roles.sh:ro
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d ${POSTGRES_DB:-sitedesk}"]
-      interval: 5s
-      timeout: 3s
-      retries: 20
-
-  # ── 一次性容器：迁移 ────────────────────────────────────────────────
-  migrate:
-    profiles: ["tools"]
-    image: sitedesk-api:${SITEDESK_TAG:-local}
-    build:
-      context: ..
-      dockerfile: Dockerfile
-    restart: "no"
-    environment:
-      # 迁移以 owner 身份执行 —— 它要建表、建策略、授权
-      DATABASE_URL: *db-owner
-      TZ: UTC
-    # 走明确的路径，不用 npx —— npx 找不到的时候会去**下载**一个，
-    # 于是一个"镜像里漏装了迁移工具"的问题，会变成一次静默的联网安装，
-    # 而离线的机器上它又表现成超时。直接指路径，缺了就当场报错。
-    command:
-      - node_modules/.bin/node-pg-migrate
-      - --migrations-dir=db/migrations
-      - --migration-filename-format=utc
-      - --migrations-table=schema_migration
-      - up
-    depends_on:
-      db: { condition: service_healthy }
-
-  # ── 一次性容器：演示种子 ────────────────────────────────────────────
-  seed:
-    profiles: ["tools"]
-    image: sitedesk-api:${SITEDESK_TAG:-local}
-    restart: "no"
-    environment:
-      DATABASE_URL: *db-owner
-      TZ: UTC
-    command: ["node", "db/scripts/seed.mjs"]
-    depends_on:
-      db: { condition: service_healthy }
-
-  api:
-    image: sitedesk-api:${SITEDESK_TAG:-local}
-    build:
-      context: ..
-      dockerfile: Dockerfile
-    restart: unless-stopped
-    environment:
-      # **非 owner**。用 owner 连的话 RLS 全面失效，而且一切测试照常绿。
-      # 启动自检会拒绝以 owner 启动，见 apps/api/src/infra/preflight.ts。
-      APP_DATABASE_URL:
-        postgres://sitedesk_app:${SITEDESK_DB_APP_PASSWORD}@db:5432/${POSTGRES_DB:-sitedesk}
-      NODE_ENV: production
-      PORT: "3000"
-      # **服务端只在 UTC 下正确。** pg 把无时区的 date 列解析成本地零点，
-      # 而全仓用 toISOString() 把它切成日期串 —— 换个时区每个日期都少一天，
-      # 而且不报任何错。启动自检会拒绝非 UTC 的 TZ（infra/preflight.ts）。
-      # 这里显式写出来，是为了让它是一条**决定**，而不是一个碰巧成立的默认值。
-      TZ: UTC
-      SITEDESK_LOG_FORMAT: json
-      SITEDESK_LOG_LEVEL: ${SITEDESK_LOG_LEVEL:-info}
-      # ── 排空 ──────────────────────────────────────────────────────
-      # 三个都**默认留空**，不在这里给 5000。给了的话，进程会认为
-      # "运维显式配过"，于是启动自检那条告警永远不会出现 ——
-      # 而那条告警正是要提醒你：5 秒是拍的，k8s 默认要 30 秒、ALB 要 60 秒。
-      # 留空时它仍然按 5000 跑（单机演示够用），只是会说一声。
-      SITEDESK_DRAIN_MS: ${SITEDESK_DRAIN_MS:-}
-      # 不知道该填几秒？填你 LB 的探测间隔，让进程自己乘。
-      SITEDESK_LB_PROBE_MS: ${SITEDESK_LB_PROBE_MS:-}
-      SITEDESK_LB_PROBE_FAILURES: ${SITEDESK_LB_PROBE_FAILURES:-}
-      # ── 登录链接的投递通道 ────────────────────────────────────────
-      # 链接里的地址就是拿这个拼的。填错了，链接点开会落到别处。
-      SITEDESK_PUBLIC_ORIGIN: ${SITEDESK_PUBLIC_ORIGIN:-http://localhost:8080}
-      # 存 SMTP 口令用的钥匙。系统里那一页（组织与权限 → 投递通道）
-      # 靠它把口令加密后落库；没配就拒绝保存口令，不会悄悄存明文。
-      SITEDESK_SECRET_KEY: ${SITEDESK_SECRET_KEY:-}
-      # 下面几行是开机那条路。日常运营在系统里配，库里配了以库里为准；
-      # 两处都没配 = 不发：链接照样签发，但只能由运维用
-      # ./deploy/login-link.sh 代发（启动自检会为此打一条告警）。
-      SITEDESK_SMTP_URL: ${SITEDESK_SMTP_URL:-}
-      SITEDESK_MAIL_FROM: ${SITEDESK_MAIL_FROM:-}
-      SITEDESK_SMS_WEBHOOK_URL: ${SITEDESK_SMS_WEBHOOK_URL:-}
-      SITEDESK_SMS_WEBHOOK_TOKEN: ${SITEDESK_SMS_WEBHOOK_TOKEN:-}
-      # ── 邮件提醒（迁移 0055）─────────────────────────────────────
-      # 走上面同一条邮件通道。没配通道 = 不发（启动自检已经会告警）。
-      SITEDESK_REMIND_INTERVAL_MS: ${SITEDESK_REMIND_INTERVAL_MS:-}
-      SITEDESK_DIGEST_HOUR: ${SITEDESK_DIGEST_HOUR:-}
-      SITEDESK_TZ: ${SITEDESK_TZ:-}
-    depends_on:
-      db: { condition: service_healthy }
-    # 不映射端口：外面进不来，只有 web 能通过内网找到它
-
+    environment: { POSTGRES_DB: linyan, POSTGRES_USER: linyan, POSTGRES_PASSWORD: "${DB_PASSWORD:?请先运行 deploy.sh}" }
+    volumes: ["db:/var/lib/postgresql/data"]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U linyan"], interval: 3s, retries: 20 }
   web:
-    image: sitedesk-web:${SITEDESK_TAG:-local}
-    build:
-      context: ..
-      dockerfile: Dockerfile.web
+    build: { context: .. }
     restart: unless-stopped
-    environment:
-      SITEDESK_API_ORIGIN: http://api:3000
-      PORT: "8080"
-      SITEDESK_LOG_FORMAT: json
-      SITEDESK_LOG_LEVEL: ${SITEDESK_LOG_LEVEL:-info}
-      SITEDESK_DRAIN_MS: ${SITEDESK_DRAIN_MS:-}
-      SITEDESK_LB_PROBE_MS: ${SITEDESK_LB_PROBE_MS:-}
-      SITEDESK_LB_PROBE_FAILURES: ${SITEDESK_LB_PROBE_FAILURES:-}
-      # TLS 握手仍然归前面那层 ingress。这两个是 ingress 做不了的部分：
-      # HSTS 只是一个响应头，而只有真正发响应的这一层知道该不该发它。
-      # **默认关**：对着一个没有证书的域名发一次 HSTS，浏览器会把它锁到过期。
-      SITEDESK_HSTS_MAX_AGE: ${SITEDESK_HSTS_MAX_AGE:-}
-      SITEDESK_FORCE_HTTPS: ${SITEDESK_FORCE_HTTPS:-}
-    ports:
-      # 只暴露这一个。前面通常还有一层做 TLS 的 ingress。
-      - "${SITEDESK_PORT:-8080}:8080"
-    depends_on:
-      api: { condition: service_healthy }
-
-volumes:
-  pgdata:
+    depends_on: { db: { condition: service_healthy } }
+    environment: { DATABASE_URL: "postgres://linyan:${DB_PASSWORD}@db:5432/linyan" }
+    # 默认只在本机监听，由前面的 HTTPS 反向代理转发进来
+    ports: ["${BIND:-127.0.0.1}:${PORT:-3000}:3000"]
+  # 启动时和每 24 小时备份一次。不会自动清理旧备份
+  backup:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    depends_on: { db: { condition: service_healthy } }
+    environment: { PGHOST: db, PGUSER: linyan, PGDATABASE: linyan, PGPASSWORD: "${DB_PASSWORD}" }
+    volumes: ["../backups:/backups"]
+    command:
+      - sh
+      - -c
+      - |
+        umask 077
+        while true; do
+          f=/backups/linyan-$$(date +%Y%m%d-%H%M%S).dump
+          if pg_dump -Fc -f /backups/unfinished.tmp && mv /backups/unfinished.tmp "$$f"; then echo "备份完成 $$f"; else echo "备份失败" >&2; fi
+          sleep 86400
+        done
+volumes: { db: {} }

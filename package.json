@@ -1,32 +1,33 @@
 {
-  "name": "sitedesk",
+  "name": "linyan",
+  "version": "1.0.0",
   "private": true,
-  "version": "0.1.0",
-  "description": "临床中心台 SiteDesk — CRO/SMO 运营管理系统",
-  "workspaces": [
-    "db",
-    "packages/*",
-    "apps/*"
-  ],
+  "type": "module",
   "engines": {
-    "node": ">=22"
+    "node": ">=22.18"
   },
   "scripts": {
-    "db:up": "npm run migrate:up -w db",
-    "db:down": "npm run migrate:down -w db",
-    "db:reset": "npm run reset -w db",
-    "db:seed": "npm run seed -w db",
-    "contracts:build": "npm run build -w @sitedesk/contracts",
-    "contracts:check": "npm run check:breaking -w @sitedesk/contracts",
-    "arch:check": "node tools/arch-check.mjs",
-    "seed:check": "node tools/gen-seed.mjs --check",
-    "typecheck": "npm run typecheck -w @sitedesk/contracts && npm run typecheck -w @sitedesk/calc && npm run typecheck -w @sitedesk/ui && npm run typecheck -w @sitedesk/policy && npm run typecheck -w @sitedesk/api && npm run typecheck -w @sitedesk/web",
-    "test": "npm run test -w db && npm run test -w @sitedesk/contracts && npm run test -w @sitedesk/calc && npm run test -w @sitedesk/ui && npm run test -w @sitedesk/policy && npm run test -w @sitedesk/api && npm run test -w @sitedesk/web",
-    "api:dev": "npm run serve -w @sitedesk/api",
-    "web:dev": "npm run dev -w @sitedesk/web",
-    "web:e2e": "npm run e2e -w @sitedesk/web",
-    "web:build": "npm run build -w @sitedesk/web",
-    "web:integration": "npm run integration -w @sitedesk/web",
-    "perf:plans": "node db/scripts/check-plans.mjs"
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "migrate": "node scripts/migrate.ts",
+    "admin": "node scripts/admin.ts",
+    "demo": "node scripts/demo.ts"
+  },
+  "dependencies": {
+    "next": "^16.5.3",
+    "pg": "^8.23.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "@types/pg": "^8.23.1",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
   }
 }
